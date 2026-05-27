@@ -1,0 +1,18 @@
+# Build artifacts
+release/*.exe
+dist/
+build/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Runtime
+error.log
+voice_ai_config.txt
+
+# IDE
+.vscode/
+.idea/
