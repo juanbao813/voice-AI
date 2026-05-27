@@ -13,7 +13,16 @@ import configparser
 import math
 import struct
 import time
+import json
 import requests
+
+# Vosk 离线语音识别（可选依赖）
+VOSK_AVAILABLE = False
+try:
+    import vosk
+    VOSK_AVAILABLE = True
+except ImportError:
+    vosk = None
 
 
 # ============================================================
@@ -36,6 +45,7 @@ def _load_config():
                   "bg": "#2d2d2d", "title_bg": "#1e1e1e", "frame": "#3d3d3d",
                   "text": "#e0e0e0", "accent": "#4CAF50", "record": "#f44336",
                   "dim": "#888888", "text_bg": "#252525"},
+        "recognition": {"engine": "vosk", "vosk_model_path": ""},
     }
     if not os.path.exists(config_path):
         config.read_dict(defaults)
@@ -69,12 +79,15 @@ API_PROXY = _config.get("api", "proxy", fallback="")
 UI_HOTKEY = _config.get("ui", "hotkey")
 UI_AUTO_PASTE = _config.getboolean("ui", "auto_paste", fallback=False)
 UI_MODE = _config.get("ui", "mode")
+RECOGNITION_ENGINE = _config.get("recognition", "engine", fallback="vosk")
+VOSK_MODEL_PATH = _config.get("recognition", "vosk_model_path", fallback="")
 
 
 def _save_config(base_url, api_key, model, hotkey, auto_paste, mode,
-                 provider="auto", proxy=""):
+                 provider="auto", proxy="",
+                 recognition_engine="vosk", vosk_model_path=""):
     global API_BASE_URL, API_KEY, API_MODEL, UI_HOTKEY, UI_AUTO_PASTE, UI_MODE
-    global API_PROVIDER, API_PROXY
+    global API_PROVIDER, API_PROXY, RECOGNITION_ENGINE, VOSK_MODEL_PATH
     API_BASE_URL = base_url
     API_KEY = api_key
     API_MODEL = model
@@ -83,10 +96,13 @@ def _save_config(base_url, api_key, model, hotkey, auto_paste, mode,
     UI_HOTKEY = hotkey
     UI_AUTO_PASTE = auto_paste
     UI_MODE = mode
+    RECOGNITION_ENGINE = recognition_engine
+    VOSK_MODEL_PATH = vosk_model_path
     config = configparser.ConfigParser()
     config["api"] = {"provider": provider, "base_url": base_url, "api_key": api_key,
                      "model": model, "proxy": proxy}
     config["ui"] = {"hotkey": hotkey, "auto_paste": str(int(auto_paste)), "mode": mode}
+    config["recognition"] = {"engine": recognition_engine, "vosk_model_path": vosk_model_path}
     _merge_into_file(config)
 
 
@@ -107,6 +123,7 @@ def _save_theme(preset, colors):
     config["api"] = {"provider": API_PROVIDER, "base_url": API_BASE_URL,
                      "api_key": API_KEY, "model": API_MODEL, "proxy": API_PROXY}
     config["ui"] = {"hotkey": UI_HOTKEY, "auto_paste": str(int(UI_AUTO_PASTE)), "mode": UI_MODE}
+    config["recognition"] = {"engine": RECOGNITION_ENGINE, "vosk_model_path": VOSK_MODEL_PATH}
     config["theme"] = {"preset": preset}
     config["theme"].update(colors)
     _merge_into_file(config)
@@ -124,6 +141,36 @@ def _merge_into_file(new_config):
             old.set(sec, k, v)
     with open(_config_path, "w", encoding="utf-8") as f:
         old.write(f)
+
+
+def _download_vosk_model(target_dir, progress_callback=None):
+    """Download and extract the small Chinese Vosk model (~42MB).
+    Returns the model path on success, raises on failure."""
+    import zipfile
+    import urllib.request
+
+    MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip"
+    os.makedirs(target_dir, exist_ok=True)
+    zip_path = os.path.join(target_dir, "vosk-model-small-cn-0.22.zip")
+    extract_dir = os.path.join(target_dir, "vosk-model-small-cn-0.22")
+
+    if os.path.isdir(extract_dir) and os.path.exists(
+        os.path.join(extract_dir, "am", "final.mdl")
+    ):
+        return extract_dir
+
+    def _report(count, block_size, total_size):
+        if progress_callback and total_size > 0:
+            percent = int(count * block_size * 100 / total_size)
+            progress_callback(min(percent, 100))
+
+    urllib.request.urlretrieve(MODEL_URL, zip_path, _report)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(target_dir)
+
+    os.remove(zip_path)
+    return extract_dir
 
 
 # ============================================================
@@ -208,6 +255,69 @@ class HotkeyCaptureDialog:
 
 
 # ============================================================
+# Vosk 模型下载对话框
+# ============================================================
+class ModelDownloadDialog:
+    def __init__(self, parent):
+        self.win = tk.Toplevel(parent)
+        self.win.title("下载语音模型")
+        self.win.geometry("420x200")
+        self.win.resizable(False, False)
+        self.win.transient(parent)
+        self.win.grab_set()
+        self.win.configure(bg=C_BG)
+        self.result_path = None
+
+        tk.Label(self.win, text="Vosk 离线语音识别需要下载中文语音模型（约 42 MB）",
+                 font=FONT_UI, bg=C_BG, fg=C_TEXT, wraplength=380
+                 ).pack(pady=(15, 5))
+
+        self.status_label = tk.Label(
+            self.win, text="点击「下载」开始", font=FONT_UI,
+            bg=C_BG, fg=C_DIM
+        )
+        self.status_label.pack(pady=5)
+
+        self.progress = ttk.Progressbar(
+            self.win, mode="determinate", length=350
+        )
+        self.progress.pack(pady=10)
+
+        btn_frame = ttk.Frame(self.win)
+        btn_frame.pack(pady=(0, 10))
+        self.download_btn = ttk.Button(
+            btn_frame, text="下载", command=self._start_download, width=10
+        )
+        self.download_btn.pack(side=tk.LEFT, padx=5)
+        ttk.Button(
+            btn_frame, text="跳过（使用 Google）", command=self.win.destroy, width=20
+        ).pack(side=tk.LEFT, padx=5)
+
+    def _start_download(self):
+        self.download_btn.config(state=tk.DISABLED)
+        self.status_label.config(text="正在下载...", fg=C_ACCENT)
+
+        def _download_thread():
+            try:
+                target = os.path.join(_get_exe_dir(), "vosk_models")
+                path = _download_vosk_model(
+                    target,
+                    progress_callback=lambda p: self.win.after(
+                        0, lambda v=p: self.progress.configure(value=v))
+                )
+                self.result_path = path
+                self.win.after(0, lambda: self.status_label.config(
+                    text="下载完成！", fg=C_ACCENT))
+                self.win.after(500, self.win.destroy)
+            except Exception as e:
+                self.win.after(0, lambda: self.status_label.config(
+                    text=f"下载失败: {e}", fg=C_RECORD))
+                self.win.after(0, lambda: self.download_btn.config(state=tk.NORMAL))
+
+        threading.Thread(target=_download_thread, daemon=True).start()
+
+
+# ============================================================
 # 设置对话框
 # ============================================================
 class SettingsDialog:
@@ -219,7 +329,7 @@ class SettingsDialog:
                                 "dim": C_DIM, "text_bg": C_TEXT_BG}
         self.win = tk.Toplevel(parent)
         self.win.title("设置")
-        self.win.geometry("500x480")
+        self.win.geometry("500x600")
         self.win.resizable(False, False)
         self.win.transient(parent)
         self.win.grab_set()
@@ -236,6 +346,10 @@ class SettingsDialog:
         tab_theme = ttk.Frame(notebook)
         notebook.add(tab_theme, text="主题")
         self._build_theme_tab(tab_theme)
+
+        tab_recognition = ttk.Frame(notebook)
+        notebook.add(tab_recognition, text="语音识别")
+        self._build_recognition_tab(tab_recognition)
 
         btn_frame = ttk.Frame(self.win)
         btn_frame.pack(pady=(0, 10))
@@ -380,6 +494,78 @@ class SettingsDialog:
         self._theme_previewed = True
         self.on_theme_change(self._get_current_theme_colors())
 
+    def _build_recognition_tab(self, parent):
+        frame = ttk.Frame(parent, padding=15)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        # 引擎选择
+        ttk.Label(frame, text="识别引擎:", font=FONT_UI).pack(anchor=tk.W)
+        self.engine_var = tk.StringVar(value=RECOGNITION_ENGINE)
+        engine_frame = ttk.Frame(frame)
+        engine_frame.pack(fill=tk.X, pady=(2, 10))
+        ttk.Radiobutton(engine_frame, text="Vosk（离线，免费，支持流式）",
+                        variable=self.engine_var, value="vosk",
+                        command=self._on_engine_change).pack(anchor=tk.W)
+        ttk.Radiobutton(engine_frame, text="Google（在线，需联网）",
+                        variable=self.engine_var, value="google",
+                        command=self._on_engine_change).pack(anchor=tk.W)
+
+        # Vosk 模型设置
+        self.vosk_frame = ttk.LabelFrame(frame, text="Vosk 模型", padding=8)
+        self.vosk_frame.pack(fill=tk.X, pady=(6, 10))
+
+        ttk.Label(self.vosk_frame, text="模型路径:", font=FONT_UI).pack(anchor=tk.W)
+        path_row = ttk.Frame(self.vosk_frame)
+        path_row.pack(fill=tk.X, pady=(2, 4))
+        self.model_path_var = tk.StringVar(value=VOSK_MODEL_PATH)
+        self.model_path_entry = ttk.Entry(
+            path_row, textvariable=self.model_path_var, width=38
+        )
+        self.model_path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(path_row, text="浏览", width=6,
+                   command=self._browse_model_path).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(self.vosk_frame, text="下载中文模型（约 42 MB）",
+                   command=self._download_model).pack(anchor=tk.W, pady=(4, 0))
+
+        ttk.Label(self.vosk_frame,
+                  text="下载后自动填充路径。也可从 alphacephei.com/vosk/models 手动下载",
+                  font=("Microsoft YaHei", 8), foreground=C_DIM, wraplength=360
+                  ).pack(anchor=tk.W, pady=(4, 0))
+
+        # Vosk 状态提示
+        if not VOSK_AVAILABLE:
+            ttk.Label(self.vosk_frame,
+                      text="⚠ Vosk 库未安装。请运行: pip install vosk",
+                      font=("Microsoft YaHei", 8), foreground=C_RECORD, wraplength=360
+                      ).pack(anchor=tk.W, pady=(4, 0))
+
+        self._on_engine_change()
+
+    def _on_engine_change(self):
+        state = tk.NORMAL if self.engine_var.get() == "vosk" else tk.DISABLED
+        for child in self.vosk_frame.winfo_children():
+            try:
+                child.configure(state=state)
+            except tk.TclError:
+                pass
+
+    def _browse_model_path(self):
+        from tkinter import filedialog
+        path = filedialog.askdirectory(
+            title="选择 Vosk 模型目录",
+            initialdir=VOSK_MODEL_PATH or os.path.expanduser("~"),
+            parent=self.win
+        )
+        if path:
+            self.model_path_var.set(path)
+
+    def _download_model(self):
+        dlg = ModelDownloadDialog(self.win)
+        self.win.wait_window(dlg.win)
+        if dlg.result_path:
+            self.model_path_var.set(dlg.result_path)
+
     def _on_ok(self):
         _save_config(
             base_url=self.base_url_var.get(),
@@ -390,6 +576,8 @@ class SettingsDialog:
             mode=UI_MODE,
             provider=self.provider_var.get(),
             proxy=self.proxy_var.get(),
+            recognition_engine=self.engine_var.get(),
+            vosk_model_path=self.model_path_var.get(),
         )
         theme_colors = self._get_current_theme_colors()
         _save_theme(self.theme_preset_var.get(), theme_colors)
@@ -571,12 +759,48 @@ class VoiceAIApp:
 
     # ---------- 语音识别初始化 ----------
     def _init_speech_recognition(self):
+        global RECOGNITION_ENGINE, VOSK_MODEL_PATH
+
+        # Google STT
         try:
             import speech_recognition as sr
             self.recognizer = sr.Recognizer()
-        except Exception as e:
+        except Exception:
             self.recognizer = None
-            self.log(f"语音识别初始化失败: {e}")
+
+        # Vosk 模型探测
+        if not VOSK_AVAILABLE:
+            if RECOGNITION_ENGINE == "vosk":
+                RECOGNITION_ENGINE = "google"
+                _save_config(API_BASE_URL, API_KEY, API_MODEL, UI_HOTKEY,
+                             UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY,
+                             recognition_engine="google", vosk_model_path="")
+            return
+
+        if not VOSK_MODEL_PATH:
+            search_dirs = [
+                os.path.join(_get_exe_dir(), "vosk_models"),
+                os.path.join(os.path.expanduser("~"), "vosk_models"),
+            ]
+            for d in search_dirs:
+                if not os.path.isdir(d):
+                    continue
+                for entry in os.listdir(d):
+                    candidate = os.path.join(d, entry)
+                    if os.path.isdir(candidate) and os.path.exists(
+                        os.path.join(candidate, "am", "final.mdl")
+                    ):
+                        VOSK_MODEL_PATH = candidate
+                        _save_config(API_BASE_URL, API_KEY, API_MODEL, UI_HOTKEY,
+                                     UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY,
+                                     recognition_engine=RECOGNITION_ENGINE,
+                                     vosk_model_path=VOSK_MODEL_PATH)
+                        break
+                if VOSK_MODEL_PATH:
+                    break
+
+        if VOSK_MODEL_PATH and not os.path.isdir(VOSK_MODEL_PATH):
+            VOSK_MODEL_PATH = ""
 
     # ---------- UI 布局 ----------
     def _build_ui(self):
@@ -759,22 +983,32 @@ class VoiceAIApp:
             self._stop_recording()
 
     def _start_recording(self):
-        if self.recognizer is None:
-            self.status_label.config(text="语音识别未初始化")
-            return
-
         self.is_recording = True
         self.record_btn.config(text="⏹ 停止录音", bg=C_RECORD,
                                 activebackground="#c62828")
-        self.status_label.config(text="🔴 正在录音...", fg=C_RECORD)
 
-        threading.Thread(target=self._record_with_levels, daemon=True).start()
+        # 清除上次的识别文本
+        self.raw_text.delete("1.0", tk.END)
+        self.raw_text.insert("1.0", "")
+
+        if RECOGNITION_ENGINE == "vosk" and VOSK_AVAILABLE and VOSK_MODEL_PATH:
+            self.status_label.config(text="🔴 正在录音 (离线)...", fg=C_RECORD)
+            threading.Thread(target=self._record_with_vosk, daemon=True).start()
+        else:
+            if RECOGNITION_ENGINE == "vosk":
+                reason = "Vosk 库未安装" if not VOSK_AVAILABLE else "模型路径未设置"
+                self.queue.put(("engine_warning", f"Vosk 不可用({reason})，回退 Google"))
+            if self.recognizer is None:
+                self.status_label.config(text="语音识别未初始化")
+                self.is_recording = False
+                return
+            self.status_label.config(text="🔴 正在录音...", fg=C_RECORD)
+            threading.Thread(target=self._record_with_levels, daemon=True).start()
 
     def _stop_recording(self):
         self.is_recording = False
         self.record_btn.config(text="🎤 开始录音", bg=C_ACCENT,
                                 activebackground="#388E3C")
-        self.status_label.config(text="⏳ 正在识别...", fg=C_VOLUME_MID)
         self._draw_volume(0)
 
     def _record_with_levels(self):
@@ -825,6 +1059,88 @@ class VoiceAIApp:
         raw_data = b"".join(frames)
         self.queue.put(("audio_raw", raw_data, RATE, 2))
 
+    def _record_with_vosk(self):
+        """Real-time streaming recognition with Vosk offline ASR."""
+        import pyaudio
+
+        CHUNK = 1024
+        FORMAT = pyaudio.paInt16
+        CHANNELS = 1
+        RATE = 16000
+
+        # 初始化 Vosk（在录音线程内）
+        try:
+            vosk_model = vosk.Model(VOSK_MODEL_PATH)
+            recognizer = vosk.KaldiRecognizer(vosk_model, RATE)
+            recognizer.SetWords(True)
+            recognizer.SetPartialWords(True)
+        except Exception as e:
+            self.queue.put(("error", f"Vosk 模型加载失败: {e}"))
+            return
+
+        # 打开麦克风
+        try:
+            p = pyaudio.PyAudio()
+            stream = p.open(format=FORMAT, channels=CHANNELS, rate=RATE,
+                            input=True, frames_per_buffer=CHUNK)
+        except Exception as e:
+            self.queue.put(("error", f"麦克风打开失败: {e}"))
+            return
+
+        self.queue.put(("status", "🔴 正在录音 (Vosk 离线)..."))
+        self.queue.put(("level", 0))
+
+        accumulated_final = ""
+
+        try:
+            while self.is_recording:
+                try:
+                    data = stream.read(CHUNK, exception_on_overflow=False)
+                except Exception:
+                    break
+
+                # 计算音量
+                count = len(data) // 2
+                fmt_str = f"{count}h"
+                shorts = struct.unpack(fmt_str, data)
+                sum_squares = sum(s * s for s in shorts)
+                rms = math.sqrt(sum_squares / count) if count > 0 else 0
+                level = min(100, int(rms / 800 * 100))
+                self.queue.put(("level", level))
+
+                # 喂给 Vosk
+                if recognizer.AcceptWaveform(data):
+                    final_part = json.loads(recognizer.Result())
+                    text = final_part.get("text", "").strip()
+                    if text:
+                        accumulated_final += text
+                        self.queue.put(("recognition_partial", accumulated_final))
+                else:
+                    partial = json.loads(recognizer.PartialResult())
+                    partial_text = partial.get("partial", "").strip()
+                    if partial_text:
+                        display = (accumulated_final + partial_text
+                                   if accumulated_final else partial_text)
+                        self.queue.put(("recognition_partial", display))
+
+            # 录音结束：获取剩余 final 结果
+            final_remainder = json.loads(recognizer.FinalResult())
+            remainder_text = final_remainder.get("text", "").strip()
+            if remainder_text:
+                accumulated_final += remainder_text
+
+            if accumulated_final.strip():
+                self.queue.put(("recognition_final", accumulated_final.strip()))
+                self.queue.put(("recognition_partial", accumulated_final.strip()))
+            else:
+                self.queue.put(("error", "未能识别出文字"))
+
+        finally:
+            stream.stop_stream()
+            stream.close()
+            p.terminate()
+            self.queue.put(("level", 0))
+
     # ---------- 队列轮询 ----------
     def _poll_queue(self):
         try:
@@ -851,6 +1167,32 @@ class VoiceAIApp:
                         args=(msg[1], msg[2], msg[3]),
                         daemon=True
                     ).start()
+
+                elif msg_type == "recognition_partial":
+                    partial_text = msg[1]
+                    self.raw_text.delete("1.0", tk.END)
+                    self.raw_text.insert("1.0", partial_text)
+                    if partial_text:
+                        self.status_label.config(
+                            text="🔴 正在录音...", fg=C_RECORD)
+
+                elif msg_type == "recognition_final":
+                    final_text = msg[1]
+                    self.raw_text.delete("1.0", tk.END)
+                    self.raw_text.insert("1.0", final_text)
+                    self.status_label.config(
+                        text="🤖 AI 处理中...", fg=C_VOLUME_MID)
+                    threading.Thread(
+                        target=self._ai_process_wrapper,
+                        args=(final_text,),
+                        daemon=True
+                    ).start()
+
+                elif msg_type == "engine_warning":
+                    self.status_label.config(
+                        text=f"⚠ {msg[1]}", fg=C_VOLUME_MID)
+                    self.root.after(3000, lambda: self.status_label.config(
+                        text="就绪 — 按下快捷键或点击按钮开始", fg=C_DIM))
 
                 elif msg_type == "paste":
                     self._do_auto_paste(msg[1])
@@ -917,6 +1259,38 @@ class VoiceAIApp:
         self.root.after(2000, lambda: self.status_label.config(
             text="就绪", fg=C_DIM))
         self._reset_button()
+
+    def _ai_process_wrapper(self, raw_text):
+        """Vosk 路径：文字已实时转好，直接进入 AI 处理。"""
+        mode = self.mode_var.get()
+        polished = self._ai_process(raw_text, mode)
+        do_paste = self.auto_paste_var.get()
+
+        if polished and polished != "__ERROR_SHOWN__":
+            self.root.after(0, lambda: self.polished_text.delete("1.0", tk.END))
+            self.root.after(0, lambda: self.polished_text.insert("1.0", polished))
+            mode_names = {"clean": "原文清理", "translate": "翻译成英文",
+                          "email": "中文商务邮件", "email_en": "英文商务邮件"}
+            mode_name = mode_names.get(mode, mode)
+            self.root.after(0, lambda: self.footer_label.config(
+                text=f"处理模式: {mode_name} | 字数: {len(polished)}"))
+            if do_paste:
+                self.queue.put(("paste", polished))
+            suffix = " — 已自动上屏" if do_paste else ""
+            self.root.after(0, lambda: self.status_label.config(
+                text=f"✅ 完成{suffix}", fg=C_ACCENT))
+            self.root.after(2000, lambda: self.status_label.config(
+                text="就绪 — 按下快捷键或点击按钮开始", fg=C_DIM))
+        elif polished == "__ERROR_SHOWN__":
+            pass  # 错误已在 _ai_process 中显示
+        else:
+            self.root.after(0, lambda: self.polished_text.delete("1.0", tk.END))
+            self.root.after(0, lambda: self.polished_text.insert(
+                "1.0", "[AI 处理失败，请检查 API 设置]"))
+            self.root.after(0, lambda: self.status_label.config(
+                text="❌ 处理失败", fg=C_RECORD))
+
+        self.root.after(0, self._reset_button)
 
     def _get_proxy(self):
         if API_PROXY and API_PROXY.strip():
@@ -1098,13 +1472,15 @@ class VoiceAIApp:
         global UI_MODE
         UI_MODE = self.mode_var.get()
         _save_config(API_BASE_URL, API_KEY, API_MODEL, UI_HOTKEY,
-                     UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY)
+                     UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY,
+                     RECOGNITION_ENGINE, VOSK_MODEL_PATH)
 
     def _on_auto_paste_toggle(self):
         global UI_AUTO_PASTE
         UI_AUTO_PASTE = self.auto_paste_var.get()
         _save_config(API_BASE_URL, API_KEY, API_MODEL, UI_HOTKEY,
-                     UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY)
+                     UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY,
+                     RECOGNITION_ENGINE, VOSK_MODEL_PATH)
 
     # ---------- 主题应用 (原地遍历更新, 不销毁重建) ----------
     def _apply_theme(self, colors):
@@ -1199,7 +1575,8 @@ class VoiceAIApp:
             global UI_HOTKEY
             UI_HOTKEY = dlg.result
             _save_config(API_BASE_URL, API_KEY, API_MODEL, UI_HOTKEY,
-                         UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY)
+                         UI_AUTO_PASTE, UI_MODE, API_PROVIDER, API_PROXY,
+                         RECOGNITION_ENGINE, VOSK_MODEL_PATH)
             self._reload_hotkey()
 
     # ---------- 工具方法 ----------

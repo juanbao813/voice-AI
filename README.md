@@ -1,14 +1,17 @@
-# Voice AI v3.0 — 悬浮语音输入 + AI 处理
+# Voice AI v4.0 — 悬浮语音输入 + AI 处理
 
-精致悬浮小窗 · 全局快捷键 · 实时音量指示 · 多种 AI 处理模式 · 多平台 API 支持
+精致悬浮小窗 · 全局快捷键 · 实时流式语音识别 · 多种 AI 处理模式 · 多平台 API 支持
 
 ---
 
 ## 功能
 
 - **无边框悬浮窗**：始终置顶，可拖拽移动，支持边缘拖拽调整大小
+- **实时流式语音识别**：边说边转文字（Vosk 离线引擎），文字逐字浮现在界面上
 - **实时音量指示**：绿/黄/红渐变音量条，录音状态一目了然
-- **语音识别**：Google 语音识别，支持中文
+- **双引擎切换**：
+  - **Vosk**（推荐）：离线识别，免费，流式实时出字，无需网络
+  - **Google**（备用）：在线识别，需联网
 - **4 种 AI 处理模式**：
   - 原文清理 — 加标点、去语气词、整理通顺文字
   - 翻译成英文 — 翻译为地道英文
@@ -25,7 +28,7 @@
 
 ---
 
-## 使用方法
+## 快速开始
 
 ### 1. 安装依赖
 
@@ -33,14 +36,20 @@
 pip install -r requirements.txt
 ```
 
-### 2. 配置 API
+### 2. 下载 Vosk 语音模型（推荐，离线流式识别）
 
-启动后点击右侧 **⚙** 按钮打开设置：
+启动程序后，点击 ⚙ 设置 → **语音识别** 标签 → 点击「下载中文模型」按钮，程序会自动下载并解压模型（约 42MB）。
+
+也可以手动下载：从 https://alphacephei.com/vosk/models 下载 `vosk-model-small-cn-0.22.zip`，解压后在设置中指定模型路径。
+
+### 3. 配置 API
+
+点击 ⚙ 设置 → **API 设置** 标签：
 
 | 设置项 | 说明 |
 |--------|------|
-| 提供商 | `自动检测` / `OpenAI 兼容` / `Gemini` |
-| Base URL | API 地址，如 `https://api.openai.com/v1` |
+| API 类型 | `自动检测` / `OpenAI 兼容` / `Gemini` |
+| Base URL | API 地址 |
 | API Key | 你的 API Key |
 | Model | 模型名称，如 `gpt-4o-mini` / `deepseek-chat` / `gemini-2.0-flash` |
 | 代理 | HTTP 代理地址，如 `http://127.0.0.1:7890` |
@@ -54,27 +63,43 @@ pip install -r requirements.txt
 | Gemini | https://aistudio.google.com/apikey | 有免费额度 |
 | Groq | https://console.groq.com | 免费额度，速度快 |
 
-### 3. 开始使用
+### 4. 开始使用
 
 1. 运行 `python voice_ai.py`（或双击打包好的 `voice_ai.exe`）
-2. 选择处理模式：原文清理 / 翻译成英文 / 中文商务邮件 / 英文商务邮件
-3. **按下快捷键 F10**（或自定义快捷键）或点击 🎤 按钮开始录音
-4. 对着麦克风说话，再按一次快捷键停止
-5. 等待识别和 AI 处理 → 结果显示在下方文本框
-6. 勾选「自动上屏」可将结果自动粘贴到光标所在处
+2. 选择处理模式
+3. **按下快捷键 F10** 或点击 🎤 按钮开始录音，**边说话边看到文字实时出现**
+4. 再次按快捷键停止录音，AI 立即开始处理（无需等待转文字）
+5. 勾选「自动上屏」可将结果自动粘贴到光标所在处
 
-### 4. 自定义快捷键
+---
 
-1. 点击初始面板上的快捷键按钮或设置中的快捷键标签
+## Vosk 离线识别 vs Google 在线识别
+
+| 特性 | Vosk | Google |
+|------|------|--------|
+| 网络 | 不需要 | 需要 |
+| 费用 | 免费 | 免费（有频率限制） |
+| 流式实时出字 | ✅ 支持 | ❌ 需录音完再识别 |
+| 延迟 | 低 | 高 |
+| 安装 | 需下载模型（42MB） | 无需额外配置 |
+
+在设置 → **语音识别** 标签中可随时切换引擎。如果 Vosk 不可用，程序会自动回退到 Google。
+
+---
+
+## 自定义快捷键
+
+1. 点击初始面板上的快捷键按钮
 2. 在弹出的对话框中按下你想要的组合键（如 `ctrl+shift+a`）
-3. 点击保存
+3. 保存
 
-### 5. 自定义主题
+---
+
+## 自定义主题
 
 1. 点击 ⚙ 打开设置 → **主题** 标签
 2. 选择预设主题，点击「预览」查看效果
-3. 也可手动调整各颜色项，预览满意后点击「确定」
-4. 主题配色会自动保存到配置文件
+3. 也可手动调整各颜色项
 
 ---
 
@@ -84,8 +109,8 @@ pip install -r requirements.txt
 ┌─────────────────────────────────┐
 │  🎙 Voice AI              ✕   │  ← 可拖拽标题栏
 │                                 │
-│  就绪 — 按下快捷键或按钮开始    │
-│  ████████░░░░░░░░░░░░░  ←音量  │  ← 实时音量指示
+│  🔴 正在录音 (离线)...           │
+│  ████████████░░░░░░░░░  ←音量  │  ← 实时音量指示
 │                                 │
 │  ┌ 处理模式 ────────────────┐  │
 │  │ ○ 原文清理               │  │
@@ -97,8 +122,8 @@ pip install -r requirements.txt
 │  快捷键: [F10] [🎤开始] [⚙]  │
 │                        ☐自动上屏│
 │                                 │
-│  ┌ 识别原文 ────────────────┐  │
-│  │ 今天开会讨论一下Q2预算…  │  │
+│  ┌ 识别原文（实时更新）─────┐  │
+│  │ 今天开会讨论一下Q2预算…  │  │  ← 边录边出字
 │  └──────────────────────────┘  │
 │  ┌ 处理结果 ────────────────┐  │
 │  │ Dear colleagues...       │  │
@@ -126,6 +151,10 @@ hotkey = f10
 auto_paste = 0
 mode = clean
 
+[recognition]
+engine = vosk
+vosk_model_path = C:\path\to\vosk-model-small-cn-0.22
+
 [theme]
 preset = 暗夜
 bg = #2d2d2d
@@ -140,7 +169,7 @@ text_bg = #252525
 
 ---
 
-## 支持的 API 地址示例
+## API 地址示例
 
 | 平台 | Base URL |
 |------|----------|
@@ -155,16 +184,21 @@ text_bg = #252525
 ## 打包为 EXE
 
 ```bash
-pyinstaller --onefile --windowed --hidden-import=requests --hidden-import=pyaudio --hidden-import=speech_recognition --hidden-import=keyboard voice_ai.py
+pyinstaller --onefile --windowed \
+  --hidden-import=requests --hidden-import=pyaudio \
+  --hidden-import=speech_recognition --hidden-import=keyboard \
+  --hidden-import=vosk \
+  voice_ai.py
 ```
 
-打包后的 exe 在 `dist/` 目录，约 52MB。
+> 注意：Vosk 模型文件（~42MB）不会被打包进 EXE，需作为外部数据放置在 exe 同目录的 `vosk_models/` 下。
 
 ---
 
 ## 故障排查
 
-- **语音识别失败**：检查网络连接（依赖 Google 服务），确保麦克风正常
+- **语音识别失败**：检查麦克风是否正常；若使用 Google 引擎需联网
+- **Vosk 不可用**：确认已安装 `pip install vosk`，且模型路径设置正确（模型目录下应有 `am/final.mdl`）
 - **API 调用失败**：查看同目录下的 `error.log` 文件获取详细错误信息
 - **快捷键无响应**：以管理员身份运行（全局热键需要管理员权限）
 - **自动上屏无效**：以管理员身份运行
@@ -180,10 +214,11 @@ pyinstaller --onefile --windowed --hidden-import=requests --hidden-import=pyaudi
 - pyaudio >= 0.2.11
 - requests >= 2.31.0
 - keyboard >= 0.13.5
+- vosk >= 0.3.45
 
 ---
 
 ## 版本
 
-- 版本：3.0
+- 版本：4.0
 - 许可证：MIT
